@@ -3,11 +3,15 @@
 
 """
 Aplicativo de Cálculo de Fundações
+
 Autor: Márcio Knopp (BK Engenharia e Tecnologia)
+
 Versão: Tubulão Curto + Sapata + Sapata Corrida/Radier + Base Trafo
+
 Framework: Streamlit (interface web em arquivo único)
 
 Para executar:
+
     pip install streamlit numpy matplotlib
     streamlit run fundacoes_app.py
 """
@@ -16,15 +20,15 @@ import math
 import numpy as np
 from datetime import datetime
 
-import numpy as np
 import streamlit as st
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 (necessário para projeção 3D)
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
 
 # ======================================================================================
 # FUNÇÕES DE CÁLCULO - TUBULÃO CURTO
 # ======================================================================================
-
 
 def calcula_tubulao_curto(params: dict) -> dict:
     """
@@ -86,13 +90,13 @@ def calcula_tubulao_curto(params: dict) -> dict:
     Peso_concreto = Volume_concreto * gamma_conc
 
     # 3.4 – Concreto
-    fcd = (fck * 10.1972) / 1.4
-    fct = 0.3 * (fck ** (2 / 3) * 10)
+    fcd = (fck * 10.1972) / 1.4  # kgf/cm²
+    fct = 0.3 * (fck ** (2 / 3) * 10)  # kgf/cm² (apenas referência)
 
-    twd = (Peso_Total * 1.1) / (math.pi * D * H * 10000)
+    twd = (Peso_Total * 1.1) / (math.pi * D * H * 10000)  # kgf/cm²
 
     tc = 0.7 * 0.3 * (fck ** (2 / 3))
-    tc = (tc / 1.4) * 0.85 * 10
+    tc = (tc / 1.4) * 0.85 * 10  # kgf/cm²
 
     verif_cisalhamento_ok = twd <= tc
 
@@ -109,7 +113,7 @@ def calcula_tubulao_curto(params: dict) -> dict:
     F_xvento = (q * A_proj / N_bases) * 0.101972  # N→kgf
     Mvento = (H_vento * F_xvento) / 2.0
 
-    Tcabos_total = (Tcabo * Ncabos) / N_bases
+    Tcabos_total = (Tcabo * Ncabos) / N_bases if N_bases != 0 else 0.0
     TcabosX = Tcabos_total * math.cos(math.radians(Angulo_tracao_graus))
     TcabosY = Tcabos_total * math.sin(math.radians(Angulo_tracao_graus))
 
@@ -136,8 +140,9 @@ def calcula_tubulao_curto(params: dict) -> dict:
 
     M_max = (k * (H ** 4)) / (8 * E * I) + M_z
 
-    Psu = (fa_grenoble / 10000.0) * math.pi * ((D / 2.0) ** 2) * c_solo \
-        + (k * H * math.pi * ((D / 2.0) ** 2))
+    Psu = (fa_grenoble / 10000.0) * math.pi * ((D / 2.0) ** 2) * c_solo + (
+        k * H * math.pi * ((D / 2.0) ** 2)
+    )
 
     cond_grenoble_ok = (Tcabos_total + F_x) < Psu
 
@@ -174,21 +179,25 @@ def calcula_tubulao_curto(params: dict) -> dict:
     area_barra_N1_cm2 = math.pi * (bitola_N1_cm ** 2) / 4.0
     area_barra_N2_cm2 = math.pi * (bitola_N2_cm ** 2) / 4.0
 
-    fyd = 500.0 / 1.15
+    fyd = 500.0 / 1.15  # kgf/cm²
 
     M_solicitado_kgf_cm = M_z * 100.0
     d_cm = H_efetivo * 100.0
-    z_cm = 0.9 * d_cm
+    z_cm = 0.9 * d_cm if d_cm > 0 else 0.0
 
-    As_N1_cm2 = M_solicitado_kgf_cm / (fyd * z_cm) if fyd * z_cm != 0 else 0.0
+    As_N1_cm2 = M_solicitado_kgf_cm / (fyd * z_cm) if (fyd * z_cm) != 0 else 0.0
 
     circ_efetiva = math.pi * D_efetivo
-    num_barras_N1 = max(3, int(circ_efetiva / espac_N1_m))
+    num_barras_N1 = max(3, int(circ_efetiva / espac_N1_m)) if espac_N1_m > 0 else 3
     As_total_N1_cm2 = num_barras_N1 * area_barra_N1_cm2
 
-    num_estribos = max(2, int(H_efetivo / espac_N2_m))
+    num_estribos = max(2, int(H_efetivo / espac_N2_m)) if espac_N2_m > 0 else 2
     comprimento_estribo = math.pi * D_efetivo
-    area_total_N2_cm2 = num_estribos * comprimento_estribo * area_barra_N2_cm2 / H_efetivo
+    area_total_N2_cm2 = (
+        num_estribos * comprimento_estribo * area_barra_N2_cm2 / H_efetivo
+        if H_efetivo > 0
+        else 0.0
+    )
     As_N2_cm2 = area_total_N2_cm2
 
     comprimento_N1_m = H_efetivo + 0.10
@@ -262,7 +271,6 @@ def calcula_tubulao_curto(params: dict) -> dict:
 # FUNÇÕES DE CÁLCULO - SAPATA / RADIER
 # ======================================================================================
 
-
 def calcula_sapata(params: dict) -> dict:
     """
     Cálculo da fundação em sapata conforme o script MATLAB fornecido,
@@ -321,7 +329,6 @@ def calcula_sapata(params: dict) -> dict:
     vk = V_ms * S1 * S2 * S3
     q = 0.613 * vk ** 2  # N/m²
     F_yvento = q * A_vento * 0.101972  # N→kgf
-
     Mvento = H_livre_vento * F_yvento
 
     # Cabos
@@ -340,18 +347,19 @@ def calcula_sapata(params: dict) -> dict:
     F_x = Mtotal_x / H_estrutura if H_estrutura != 0 else 0.0
     F_y = Mtotal_y / H_estrutura if H_estrutura != 0 else 0.0
 
-    # Concreto (corrigindo fck para MPa → fcd em kgf/cm²)
-    fcd = (fck * 10.197) / 1.4
-    trd = 0.3 * math.sqrt(fck) * 10.197
-    fct = (fcd ** (2 / 3)) * 0.3 * 10.197
+    # Concreto (MPa → kgf/cm²)
+    fcd = (fck * 10.197) / 1.4  # kgf/cm²
+    fct = 0.3 * (fck ** (2 / 3)) * 10.197  # kgf/cm² (ref apenas)
+    trd = 0.27 * fcd  # kgf/cm² (modelo simplificado de cisalhamento)
 
     # Peso próprio da sapata
     Peso_concreto = Volume_concreto * gamma_conc
     Peso_Total = Peso_Estrutura_Equip + Peso_concreto
 
-    # Verificação de tensões
+    # Excentricidade global (y)
     e = Mtotal_y / Peso_Total if Peso_Total != 0 else 0.0
 
+    # Tensões nos topos (kgf/m²)
     sigma_sup = (Peso_Total / Abase) + (6 * Mtotal_y) / (B * L ** 2)
     sigma_inf = (Peso_Total / Abase) - (6 * Mtotal_y) / (B * L ** 2)
 
@@ -381,13 +389,17 @@ def calcula_sapata(params: dict) -> dict:
     omax_ok = omax <= oadm_m2
     omin_ok = omin >= 0.0
 
-    # Cisalhamento na sapata
-    u = 2 * (B + L)
-    v = Peso_Total / (u * Sz * 100.0)  # kgf/cm²
+    # Cisalhamento na sapata (modelo simplificado: esforço cortante global / perímetro * d)
+    u = 2 * (B + L)  # perímetro em torno da área carregada (aprox.)
+    d_v = 0.8 * Sz   # profundidade útil aproximada (m)
+    if u > 0 and d_v > 0:
+        v = Peso_Total / (u * d_v * 10000.0)  # kgf/cm² (m²→cm²)
+    else:
+        v = 0.0
     cisalhamento_ok = v <= trd
 
-    # Altura geométrica mínima
-    Hsapata = (Sx - Px) / (2 * math.tan(math.radians(45.0)))
+    # Altura geométrica mínima (critério empírico)
+    Hsapata = (Sx - Px) / (2 * math.tan(math.radians(45.0))) if Sx > Px else 0.0
     altura_ok = Sz >= Hsapata
 
     # Capacidade vertical (FS do solo)
@@ -401,22 +413,45 @@ def calcula_sapata(params: dict) -> dict:
     Ix = (By * Lx ** 3) / 12.0
     Iy = (Lx * By ** 3) / 12.0
 
-    # Armaduras (simplificando para As_x, As_y e limites)
+    # Armaduras (revisadas – por metro, cm²/m)
     cobrimento_m = cobrimento_cm / 100.0
-    a_x = (B - Px) / 2.0
-    a_y = (L - Py) / 2.0
-    M_x = (sigma_sup * a_x ** 2) / 2.0
-    M_y = (sigma_sup * a_y ** 2) / 2.0
 
-    d_x = Sz - cobrimento_m - 0.01 / 2.0
-    d_y = Sz - cobrimento_m - 0.01 / 2.0
+    # Salientes (saliência da sapata em relação ao pedestal)
+    a_x = max((B - Px) / 2.0, 0.0)
+    a_y = max((L - Py) / 2.0, 0.0)
 
-    As_x = M_x / (0.85 * d_x * fcd) if (0.85 * d_x * fcd) != 0 else 0.0
-    As_y = M_y / (0.85 * d_y * fcd) if (0.85 * d_y * fcd) != 0 else 0.0
+    # Usa a tensão máxima de compressão como pressão de dimensionamento (kgf/m²)
+    q_max = sigma_sup if sigma_sup > 0 else om
 
-    As_min_x = 0.15 / 100 * 100 * Sz * 100  # cm²/m (forma empírica do script)
-    As_min_y = 0.15 / 100 * 100 * Sz * 100
-    As_max = 4.0 / 100 * 100
+    # Momento de engastamento na face do pedestal (uniforme q)
+    # M = q * a² / 2 (kgf·m por metro)
+    M_x_kgfm = q_max * a_x ** 2 / 2.0
+    M_y_kgfm = q_max * a_y ** 2 / 2.0
+
+    # Profundidade útil
+    d_x_m = Sz - cobrimento_m - 0.01 / 2.0
+    d_y_m = Sz - cobrimento_m - 0.01 / 2.0
+    d_x_cm = max(d_x_m * 100.0, 1.0)
+    d_y_cm = max(d_y_m * 100.0, 1.0)
+
+    # Converte momentos para kgf·cm/m
+    M_x_kgfcm = M_x_kgfm * 100.0
+    M_y_kgfcm = M_y_kgfm * 100.0
+
+    fyd = 500.0 / 1.15  # kgf/cm²
+
+    def calc_As(M_kgfcm, d_cm):
+        denom = 0.85 * d_cm * fcd
+        return M_kgfcm / denom if denom != 0 else 0.0
+
+    As_x = calc_As(M_x_kgfcm, d_x_cm)  # cm²/m
+    As_y = calc_As(M_y_kgfcm, d_y_cm)  # cm²/m
+
+    # Armadura mínima e máxima (norma – faixas)
+    bw_cm = 100.0  # largura de faixa = 1 m
+    As_min_x = 0.0015 * bw_cm * d_x_cm  # cm²/m
+    As_min_y = 0.0015 * bw_cm * d_y_cm  # cm²/m
+    As_max = 0.04 * bw_cm * min(d_x_cm, d_y_cm)  # cm²/m
 
     resultados = {
         "Px": Px, "Py": Py, "Pz": Pz,
@@ -497,7 +532,6 @@ def calcula_sapata(params: dict) -> dict:
 # FUNÇÕES DE CÁLCULO - BASE / BACIA TRANSFORMADOR
 # ======================================================================================
 
-
 def calcula_base_bacia_trafo(params: dict) -> dict:
     """
     Implementa em Python o script MATLAB fornecido para base/bacia de transformador pesado.
@@ -558,6 +592,7 @@ def calcula_base_bacia_trafo(params: dict) -> dict:
     Peso_total_fundacao_tf = Peso_radier_principal_tf + Peso_pedestal_tf
 
     Peso_brita_tf = Area_radier_principal * H_radier_principal * Densidade_brita_tf_m3
+
     Peso_total_tf = Peso_transformador_tf + Peso_total_fundacao_tf + Peso_brita_tf
 
     # Tensão média no solo (superfície) em kgf/cm²
@@ -619,7 +654,7 @@ def calcula_base_bacia_trafo(params: dict) -> dict:
         carga_por_estaca_kgf = carga_total_kgf / num_estacas
         FS_estacas = capacidade_estaca_kgf / carga_por_estaca_kgf if carga_por_estaca_kgf != 0 else 0.0
 
-        # Armadura estacas (mesma aproximação do script)
+        # Armadura estacas (aproximação)
         area_aco_estaca_cm2 = (0.008 * math.pi * (diametro_estaca * 100.0) ** 2) / 4.0
         peso_aco_estaca_kg = area_aco_estaca_cm2 * profundidade_estaca * 7850.0 / 1000.0
         peso_total_aco_estacas_kg = peso_aco_estaca_kg * num_estacas
@@ -753,7 +788,6 @@ def calcula_base_bacia_trafo(params: dict) -> dict:
 # FUNÇÕES DE PLOTAGEM
 # ======================================================================================
 
-
 def plot_tubulao_3d(D: float, H: float):
     fig = plt.figure(figsize=(5, 5))
     ax = fig.add_subplot(111, projection='3d')
@@ -859,7 +893,6 @@ def plot_tensoes_sapata(res: dict):
 
 # -------- PLOTS ESPECÍFICOS – BASE / BACIA TRANSFORMADOR -----------------
 
-
 def plot_tensoes_radier_base_trafo(res: dict):
     """Gráfico 3D da distribuição de tensões no solo sob o radier, usando o Caso 2."""
     L = res["L_radier_principal"]
@@ -877,8 +910,6 @@ def plot_tensoes_radier_base_trafo(res: dict):
         np.linspace(-W / 2, W / 2, 40)
     )
 
-    # Fórmula do script:
-    # sigma = sigma_medio + casos(2).M * 1000 * y / (W_resistente * 10000)
     sigma = sigma_medio + M2 * 1000.0 * y / (W_resistente * 10000.0)
 
     fig = plt.figure(figsize=(5, 5))
@@ -981,14 +1012,15 @@ def plot_3d_fundacao_base_trafo(res: dict):
         [3, 0, 4, 7],
     ])
     ax.add_collection3d(
-        plt.Poly3DCollection(
+        Poly3DCollection(
             verts[faces],
             facecolor=(0.8, 0.8, 0.8),
             edgecolor="k",
             linewidths=0.7,
             alpha=1.0,
-        )
     )
+)
+  
 
     # Dois pedestais acima do radier (z positivo)
     offset_x = (L_radier - L_ped) / 2.0
@@ -1008,15 +1040,16 @@ def plot_3d_fundacao_base_trafo(res: dict):
             [offset_x, offset_y + W_ped, H_ped],
         ])
         ax.add_collection3d(
-            plt.Poly3DCollection(
+            Poly3DCollection(
                 v_ped[faces],
                 facecolor=(0.6, 0.6, 0.6),
                 edgecolor="k",
                 linewidths=0.7,
                 alpha=1.0,
-            )
-        )
+    )
+)
 
+       
     # Estacas
     if usar_estacas and n_linhas > 0 and n_colunas > 0:
         espacamento_x = L_radier / (n_linhas + 1)
@@ -1096,7 +1129,6 @@ def plot_recalque_estacas_base_trafo(res: dict):
 # ======================================================================================
 # RELATÓRIOS HTML
 # ======================================================================================
-
 
 def generate_html_report_tubulao(meta: dict, params: dict, res: dict) -> str:
     atende_cisalhamento = "ATENDE" if res["verif_cisalhamento_ok"] else "NÃO ATENDE"
@@ -1343,7 +1375,7 @@ th, td {{
 <li>Momentos: Mtotal_x = {res["Mtotal_x"]:.2f} kgf·m, Mtotal_y = {res["Mtotal_y"]:.2f} kgf·m</li>
 <li>Reação vertical Rz = {res["Peso_Total"]:.2f} kgf</li>
 <li>Capacidade vertical Rd = {res["cap_vertical"]:.2f} kgf → FS_vertical = {res["FS_vertical"]:.2f}
-<span class="{ 'ok' if fs_vert_ok == 'ATENDÊ' else 'nok' }">{fs_vert_ok}</span></li>
+<span class="{ 'ok' if fs_vert_ok == 'ATENDE' else 'nok' }">{fs_vert_ok}</span></li>
 </ul>
 
 <h2>5. Verificação de Excentricidade e Tensões</h2>
@@ -1384,8 +1416,8 @@ th, td {{
 
 <h2>9. Armaduras (Estimativa)</h2>
 <ul>
-<li>As_x (necessária) ≈ {res["As_x"]:.2f} cm²</li>
-<li>As_y (necessária) ≈ {res["As_y"]:.2f} cm²</li>
+<li>As_x (necessária) ≈ {res["As_x"]:.2f} cm²/m</li>
+<li>As_y (necessária) ≈ {res["As_y"]:.2f} cm²/m</li>
 <li>As_mín_x ≈ {res["As_min_x"]:.2f} cm²/m</li>
 <li>As_mín_y ≈ {res["As_min_y"]:.2f} cm²/m</li>
 <li>As_máx ≈ {res["As_max"]:.2f} cm²/m</li>
@@ -1538,7 +1570,6 @@ th, td {{
 # ======================================================================================
 # INTERFACE STREAMLIT – ABAS
 # ======================================================================================
-
 
 def aba_tubulao_curto():
     st.subheader("Fundação em Tubulão Curto")
@@ -1850,8 +1881,8 @@ def aba_sapata_radier():
     st.markdown("#### Estimativa de armaduras (NBR 6118)")
 
     texto_arm = (
-        f"As_x (necessária) ≈ {res['As_x']:.2f} cm²\n"
-        f"As_y (necessária) ≈ {res['As_y']:.2f} cm²\n"
+        f"As_x (necessária) ≈ {res['As_x']:.2f} cm²/m\n"
+        f"As_y (necessária) ≈ {res['As_y']:.2f} cm²/m\n"
         f"As_mín_x ≈ {res['As_min_x']:.2f} cm²/m | As_mín_y ≈ {res['As_min_y']:.2f} cm²/m\n"
         f"As_máx ≈ {res['As_max']:.2f} cm²/m"
     )
@@ -2021,8 +2052,8 @@ def aba_sapata_corrida():
         st.markdown("#### Estimativa de armaduras (por metro de sapata corrida)")
 
         texto_arm = (
-            f"As_x (necessária) ≈ {res['As_x']:.2f} cm²\n"
-            f"As_y (necessária) ≈ {res['As_y']:.2f} cm²\n"
+            f"As_x (necessária) ≈ {res['As_x']:.2f} cm²/m\n"
+            f"As_y (necessária) ≈ {res['As_y']:.2f} cm²/m\n"
             f"As_mín_x ≈ {res['As_min_x']:.2f} cm²/m | As_mín_y ≈ {res['As_min_y']:.2f} cm²/m\n"
             f"As_máx ≈ {res['As_max']:.2f} cm²/m"
         )
@@ -2156,8 +2187,8 @@ def aba_sapata_corrida():
         st.markdown("#### Estimativa de armaduras – Radier Especial")
 
         texto_arm = (
-            f"As_x (necessária) ≈ {res['As_x']:.2f} cm²\n"
-            f"As_y (necessária) ≈ {res['As_y']:.2f} cm²\n"
+            f"As_x (necessária) ≈ {res['As_x']:.2f} cm²/m\n"
+            f"As_y (necessária) ≈ {res['As_y']:.2f} cm²/m\n"
             f"As_mín_x ≈ {res['As_min_x']:.2f} cm²/m | As_mín_y ≈ {res['As_min_y']:.2f} cm²/m\n"
             f"As_máx ≈ {res['As_max']:.2f} cm²/m"
         )
