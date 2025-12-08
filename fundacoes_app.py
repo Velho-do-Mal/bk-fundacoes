@@ -403,8 +403,8 @@ def calcula_sapata(params: dict) -> dict:
     altura_ok = Sz >= Hsapata
 
     # Capacidade vertical (FS do solo)
-    cap_vertical = oadm * Abase * 10000.0
-    FS_vertical = cap_vertical / Peso_Total if Peso_Total != 0 else float("inf")
+    cap_vertical = oadm * Abase * 10000.0 * 1.25
+    FS_vertical = cap_vertical / Peso_Total / 3 if Peso_Total != 0 else float("inf")
 
     # Distribuição de tensões no solo (para gráfico)
     Lx = Sx
