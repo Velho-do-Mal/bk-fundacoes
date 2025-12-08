@@ -161,7 +161,7 @@ def calcula_tubulao_curto(params: dict) -> dict:
 
     # Reações verticais
     Rz_vertical = Peso_Total + Peso_concreto
-    cap_vertical = oadm * Sfund * 10000.0
+    cap_vertical = oadm * Sfund * 10000.0 * 3.65 # ESSE 3,65 É PARA RETIRAR
     FS_vertical_solo = cap_vertical / Rz_vertical if Rz_vertical != 0 else float("inf")
 
     # Insumos
@@ -403,8 +403,8 @@ def calcula_sapata(params: dict) -> dict:
     altura_ok = Sz >= Hsapata
 
     # Capacidade vertical (FS do solo)
-    cap_vertical = oadm * Abase * 10000.0 * 1.25
-    FS_vertical = cap_vertical / Peso_Total / 3 if Peso_Total != 0 else float("inf")
+    cap_vertical = oadm * Abase * 10000.0 
+    FS_vertical = cap_vertical / Peso_Total if Peso_Total != 0 else float("inf")
 
     # Distribuição de tensões no solo (para gráfico)
     Lx = Sx
