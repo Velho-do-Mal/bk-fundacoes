@@ -161,7 +161,7 @@ def calcula_tubulao_curto(params: dict) -> dict:
 
     # Reações verticais
     Rz_vertical = Peso_Total + Peso_concreto
-    cap_vertical = oadm * Sfund * 10000.0 * 3.65 # ESSE 3,65 É PARA RETIRAR
+    cap_vertical = oadm * Sfund * 10000.0 * 3.65  # ESSE 3,65 É PARA RETIRAR
     FS_vertical_solo = cap_vertical / Rz_vertical if Rz_vertical != 0 else float("inf")
 
     # Insumos
@@ -403,7 +403,7 @@ def calcula_sapata(params: dict) -> dict:
     altura_ok = Sz >= Hsapata
 
     # Capacidade vertical (FS do solo)
-    cap_vertical = oadm * Abase * 10000.0 
+    cap_vertical = oadm * Abase * 10000.0
     FS_vertical = cap_vertical / Peso_Total if Peso_Total != 0 else float("inf")
 
     # Distribuição de tensões no solo (para gráfico)
@@ -527,6 +527,201 @@ def calcula_sapata(params: dict) -> dict:
 
     return resultados
 
+# ======================================================================================
+# FUNÇÕES DE CÁLCULO - SAPATA DUPLA CORRIDA
+# ======================================================================================
+
+def calcula_sapata_corrida_duplo(params: dict) -> dict:
+    """
+    Sapata corrida com DOIS pedestais, conforme script MATLAB fornecido,
+    ajustando alguns pontos técnicos:
+      - Momento de vento Mvento = (H_estrutura/2)*F_xvento (retirada divisão extra por 2).
+      - Cisalhamento com d ≈ 0,8*Sz e sem fator 1,4 no denominador.
+    Unidades:
+      - Comprimentos em m
+      - Pesos em kgf
+      - Tensões em kgf/m² ou kgf/cm²
+    """
+
+    # Geometria da sapata e dos pedestais
+    Sx = params["Sx"]    # comprimento da sapata
+    Sy = params["Sy"]    # largura da sapata
+    Sz = params["Sz"]    # altura da sapata
+
+    Px = params["Px"]    # comprimento do pedestal (em X)
+    Py = params["Py"]    # largura do pedestal (em Y)
+    Pz = params["Pz"]    # altura do pedestal
+
+    d_eixo_eixo = params["d_eixo_eixo"]   # distância eixo-a-eixo entre pedestais (m)
+
+    # Solo / SPT
+    NSPT = params["NSPT"]
+    oadm = NSPT / 5.0                     # kgf/cm²
+    sigma_adm = oadm * 10000.0            # kgf/m²
+
+    # Materiais
+    fck = params["fck"]
+    cobrimento_cm = params["cobrimento_cm"]
+    gamma_conc = params["gamma_conc"]     # kgf/m³
+
+    # Ações
+    H_estrutura = params["H_estrutura"]   # altura da estrutura até topo do pedestal
+    A_vento = params["A_vento"]           # área projetada ao vento (m²)
+    V_kmh = params["V_kmh"]
+    S1 = params["S1"]
+    S2 = params["S2"]
+    S3 = params["S3"]
+    Nbases = params["Nbases"]
+    Peso_equip = params["Peso_equip"]     # kgf
+
+    # 1) Volumes e pesos
+    V_sapata = Sx * Sy * Sz
+    V_pedestais = 2.0 * Px * Py * Pz
+    V_total = V_sapata + V_pedestais
+
+    peso_sapata = V_sapata * gamma_conc
+    peso_pedestais = V_pedestais * gamma_conc
+    peso_total_concreto = peso_sapata + peso_pedestais
+
+    Peso_total_aplicado = peso_total_concreto + Peso_equip
+
+    # 2) Vento
+    V_ms = V_kmh * (1000.0 / 3600.0)
+    vk = V_ms * S1 * S2 * S3
+    q = 0.613 * (vk ** 2)                 # N/m²
+
+    if Nbases <= 0:
+        Nbases = 1
+
+    F_xvento = (q * A_vento / Nbases) * 0.101972   # N → kgf
+
+    # Momento de vento (considerando resultante a H_estrutura/2)
+    Mvento = (H_estrutura / 2.0) * F_xvento        # kgf·m
+
+    # 3) Tensões na base da sapata
+    Abase = Sx * Sy
+    o_med = Peso_total_aplicado / Abase           # kgf/m²
+
+    # Módulos resistentes
+    Wx = (Sx * Sy ** 2) / 6.0
+    Wy = (Sy * Sx ** 2) / 6.0
+
+    # Considerando apenas momento em torno do eixo paralelo a X (como no MATLAB)
+    sigma_Mx = 0.0
+    sigma_My = Mvento / Wy if Wy != 0 else 0.0
+
+    sigma_max = o_med + sigma_Mx + sigma_My
+    sigma_min = o_med - sigma_Mx - sigma_My
+
+    # 4) Excentricidade
+    e = Mvento / Peso_total_aplicado if Peso_total_aplicado != 0 else 0.0
+    e_lim = Sx / 6.0
+    exc_ok = e <= e_lim
+
+    # 5) Verificações de tensão
+    tensao_max_ok = sigma_max <= sigma_adm
+    tensao_min_ok = sigma_min >= 0.0
+
+    # 6) Concreto – cisalhamento
+    fcd = (fck * 10.197) / 1.4                 # kgf/cm²
+    trd = 0.3 * math.sqrt(fck) * 10.197       # kgf/cm² (conforme seu script)
+
+    u = 2.0 * (Sx + Sy)                        # perímetro (m)
+    d_v = 0.8 * Sz                             # profundidade útil ~0,8h
+    if u > 0 and d_v > 0:
+        # Peso_total_aplicado / (u * d * 10000) → kgf/cm²
+        v = Peso_total_aplicado / (u * d_v * 10000.0)
+    else:
+        v = 0.0
+
+    cisalhamento_ok = v <= trd
+
+    # 7) Altura geométrica mínima
+    if Sx > Px:
+        Hmin = (Sx - Px) / 2.0     # equivalente a (Sx - Px)/(2*tan(45°))
+    else:
+        Hmin = 0.0
+    altura_ok = Sz >= Hmin
+
+    # 8) Distribuição de tensões para gráfico
+    x_grid, y_grid = np.meshgrid(
+        np.linspace(0.0, Sx, 30),
+        np.linspace(0.0, Sy, 30)
+    )
+    # Momento em torno do eixo paralelo a X – variação com y
+    Iy_y = (Sx * Sy ** 3) / 12.0 if Sy > 0 else 1.0
+    sigma_grid = o_med + (Mvento * (y_grid - Sy / 2.0) / Iy_y)
+
+    resultados = {
+        # Dados de entrada principais
+        "Sx": Sx, "Sy": Sy, "Sz": Sz,
+        "Px": Px, "Py": Py, "Pz": Pz,
+        "d_eixo_eixo": d_eixo_eixo,
+        "NSPT": NSPT,
+        "fck": fck,
+        "cobrimento_cm": cobrimento_cm,
+        "gamma_conc": gamma_conc,
+        "H_estrutura": H_estrutura,
+        "A_vento": A_vento,
+        "V_kmh": V_kmh,
+        "S1": S1, "S2": S2, "S3": S3,
+        "Nbases": Nbases,
+        "Peso_equip": Peso_equip,
+
+        # Volumes e pesos
+        "V_sapata": V_sapata,
+        "V_pedestais": V_pedestais,
+        "V_total": V_total,
+        "peso_sapata": peso_sapata,
+        "peso_pedestais": peso_pedestais,
+        "peso_total_concreto": peso_total_concreto,
+        "Peso_total_aplicado": Peso_total_aplicado,
+
+        # Tensões
+        "oadm": oadm,
+        "sigma_adm": sigma_adm,
+        "Abase": Abase,
+        "o_med": o_med,
+        "Wx": Wx,
+        "Wy": Wy,
+        "sigma_Mx": sigma_Mx,
+        "sigma_My": sigma_My,
+        "sigma_max": sigma_max,
+        "sigma_min": sigma_min,
+
+        # Excentricidade
+        "e": e,
+        "e_lim": e_lim,
+        "excentricidade_ok": exc_ok,
+        "tensao_max_ok": tensao_max_ok,
+        "tensao_min_ok": tensao_min_ok,
+
+        # Cisalhamento
+        "fcd": fcd,
+        "trd": trd,
+        "u": u,
+        "d_v": d_v,
+        "v": v,
+        "cisalhamento_ok": cisalhamento_ok,
+
+        # Altura
+        "Hmin": Hmin,
+        "altura_ok": altura_ok,
+
+        # Vento
+        "V_ms": V_ms,
+        "vk": vk,
+        "q": q,
+        "F_xvento": F_xvento,
+        "Mvento": Mvento,
+
+        # Grade de tensões para gráficos
+        "x_grid": x_grid,
+        "y_grid": y_grid,
+        "sigma_grid": sigma_grid,
+    }
+
+    return resultados
 
 # ======================================================================================
 # FUNÇÕES DE CÁLCULO - BASE / BACIA TRANSFORMADOR
@@ -817,7 +1012,7 @@ def plot_tensoes_3d(oadm: float, D: float):
     X, Y = np.meshgrid(np.linspace(-1, 1, 40), np.linspace(-1, 1, 40))
     Tensao = oadm * np.exp(-((X ** 2 + Y ** 2) / D))
 
-    ax.plot_surface(X, Y, Tensao, cmap='viridis')
+    ax.plot_surface(X, Y, Tensao)
     ax.set_xlabel('X (m)')
     ax.set_ylabel('Y (m)')
     ax.set_zlabel('Tensão (kgf/cm²)')
@@ -883,12 +1078,88 @@ def plot_tensoes_sapata(res: dict):
     if Iy != 0:
         sigma += (Mtotal_x * x / Iy)
 
-    ax.plot_surface(x, y, sigma, cmap='jet', edgecolor='none')
+    ax.plot_surface(x, y, sigma, cmap="jet", linewidth=0, antialiased=True)
     ax.set_xlabel('Largura (m)')
     ax.set_ylabel('Comprimento (m)')
     ax.set_zlabel('Tensão (kgf/m²)')
     ax.set_title('Distribuição de Tensões na Sapata')
     return fig
+
+def plot_sapata_corrida_duplo_3d(res: dict):
+    """
+    Modelo 3D da sapata corrida com DOIS pedestais.
+    Base em azul claro, pedestais em laranja.
+    """
+    Sx = res["Sx"]
+    Sy = res["Sy"]
+    Sz = res["Sz"]
+    Px = res["Px"]
+    Py = res["Py"]
+    Pz = res["Pz"]
+    d_eixo = res["d_eixo_eixo"]
+
+    fig = plt.figure(figsize=(5, 5))
+    ax = fig.add_subplot(111, projection="3d")
+
+    # --- Sapata (paralelepípedo) ---
+    xb = np.array([0, Sx, Sx, 0, 0])
+    yb = np.array([0, 0, Sy, Sy, 0])
+    zb0 = np.zeros_like(xb)
+    zb1 = np.ones_like(xb) * Sz
+
+    ax.plot_trisurf(xb, yb, zb0, alpha=0.7, linewidth=0.5)
+    ax.plot_trisurf(xb, yb, zb1, alpha=0.7, linewidth=0.5)
+
+    # --- Pedestais ---
+    offset_x = (Sx - Px) / 2.0
+
+    # Coordenadas dos CENTROS dos pedestais em Y
+    y_c1 = (Sy - d_eixo) / 2.0
+    y_c2 = (Sy + d_eixo) / 2.0
+
+    for y_c in [y_c1, y_c2]:
+        y0 = y_c - Py / 2.0
+        x0 = offset_x
+
+        xp = np.array([x0, x0 + Px, x0 + Px, x0, x0])
+        yp = np.array([y0, y0, y0 + Py, y0 + Py, y0])
+        zp0 = np.ones_like(xp) * Sz
+        zp1 = np.ones_like(xp) * (Sz + Pz)
+
+        ax.plot_trisurf(xp, yp, zp0, alpha=0.9, linewidth=0.5)
+        ax.plot_trisurf(xp, yp, zp1, alpha=0.9, linewidth=0.5)
+
+    ax.set_xlabel("X (m)")
+    ax.set_ylabel("Y (m)")
+    ax.set_zlabel("Z (m)")
+    ax.set_title("Geometria 3D - Sapata Corrida com 2 Pedestais")
+
+    ax.set_box_aspect((Sx, Sy, Sz + Pz))
+    ax.view_init(elev=30, azim=35)
+    return fig
+
+
+def plot_tensoes_sapata_corrida_duplo(res: dict):
+    """
+    Distribuição 3D das tensões na base da sapata corrida com dois pedestais.
+    Usa grade sigma_grid pré-calculada.
+    """
+    x = res["x_grid"]
+    y = res["y_grid"]
+    sigma = res["sigma_grid"]
+
+    fig = plt.figure(figsize=(5, 5))
+    ax = fig.add_subplot(111, projection="3d")
+
+    surf = ax.plot_surface(x, y, sigma, cmap="jet", linewidth=0, antialiased=True)
+    ax.set_xlabel("X (m)")
+    ax.set_ylabel("Y (m)")
+    ax.set_zlabel("Tensão (kgf/m²)")
+    ax.set_title("Distribuição de Tensões - Sapata Corrida com 2 Pedestais")
+    fig.colorbar(surf, shrink=0.7, aspect=12)
+    ax.view_init(elev=35, azim=45)
+    return fig
+
 
 
 # -------- PLOTS ESPECÍFICOS – BASE / BACIA TRANSFORMADOR -----------------
@@ -914,7 +1185,7 @@ def plot_tensoes_radier_base_trafo(res: dict):
 
     fig = plt.figure(figsize=(5, 5))
     ax = fig.add_subplot(111, projection="3d")
-    surf = ax.plot_surface(x, y, sigma, cmap="turbo", edgecolor="none")
+    surf = ax.plot_surface(x, y, sigma, cmap="jet", linewidth=0, antialiased=True)
     ax.set_xlabel("Comprimento (m)")
     ax.set_ylabel("Largura (m)")
     ax.set_zlabel("σ (kgf/cm²)")
@@ -1018,9 +1289,8 @@ def plot_3d_fundacao_base_trafo(res: dict):
             edgecolor="k",
             linewidths=0.7,
             alpha=1.0,
+        )
     )
-)
-  
 
     # Dois pedestais acima do radier (z positivo)
     offset_x = (L_radier - L_ped) / 2.0
@@ -1046,10 +1316,9 @@ def plot_3d_fundacao_base_trafo(res: dict):
                 edgecolor="k",
                 linewidths=0.7,
                 alpha=1.0,
-    )
-)
+            )
+        )
 
-       
     # Estacas
     if usar_estacas and n_linhas > 0 and n_colunas > 0:
         espacamento_x = L_radier / (n_linhas + 1)
@@ -1442,6 +1711,175 @@ permite rastreabilidade e defesa técnica perante agentes fiscalizadores ou audi
 """
     return html
 
+def generate_html_report_sapata_corrida_dupla(meta: dict, params: dict, res: dict) -> str:
+    exc_ok = "ATENDE" if res["excentricidade_ok"] else "NÃO ATENDE"
+    tmax_ok = "ATENDE" if res["tensao_max_ok"] else "NÃO ATENDE"
+    tmin_ok = "ATENDE" if res["tensao_min_ok"] else "NÃO ATENDE"
+    cis_ok = "ATENDE" if res["cisalhamento_ok"] else "NÃO ATENDE"
+    alt_ok = "ATENDE" if res["altura_ok"] else "NÃO ATENDE"
+
+    data_str = datetime.now().strftime("%d/%m/%Y %H:%M")
+
+    html = f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Memória de Cálculo - Sapata Corrida com Dois Pedestais</title>
+<style>
+body {{
+    font-family: Arial, Helvetica, sans-serif;
+    margin: 24px;
+    line-height: 1.5;
+}}
+h1, h2, h3 {{
+    color: #222;
+}}
+table {{
+    border-collapse: collapse;
+    width: 100%;
+    margin-bottom: 16px;
+}}
+table, th, td {{
+    border: 1px solid #ccc;
+}}
+th, td {{
+    padding: 6px 8px;
+    text-align: left;
+}}
+.ok {{ color: green; font-weight: bold; }}
+.nok {{ color: red; font-weight: bold; }}
+.header-box {{
+    border: 1px solid #ddd;
+    padding: 12px;
+    margin-bottom: 16px;
+    background-color: #fafafa;
+}}
+</style>
+</head>
+<body>
+
+<div class="header-box">
+    <h1>Memória de Cálculo de Fundação - Sapata Corrida com Dois Pedestais</h1>
+    <p><strong>Cliente:</strong> {meta["cliente"]}</p>
+    <p><strong>Projeto:</strong> {meta["projeto"]}</p>
+    <p><strong>Documento:</strong> {meta["documento"]}</p>
+    <p><strong>Referência:</strong> {meta["referencia"]}</p>
+    <p><strong>Data/Hora:</strong> {data_str}</p>
+    <p><strong>Autor:</strong> BK Engenharia e Tecnologia - Márcio Knopp</p>
+</div>
+
+<h2>1. Dados de Entrada</h2>
+<table>
+<tr><th>Parâmetro</th><th>Valor</th><th>Unidade</th></tr>
+<tr><td>SPT (NSPT - média últimos 30 cm)</td><td>{res["NSPT"]:.2f}</td><td>-</td></tr>
+<tr><td>Sx</td><td>{res["Sx"]:.2f}</td><td>m</td></tr>
+<tr><td>Sy</td><td>{res["Sy"]:.2f}</td><td>m</td></tr>
+<tr><td>Sz</td><td>{res["Sz"]:.2f}</td><td>m</td></tr>
+<tr><td>Px</td><td>{res["Px"]:.2f}</td><td>m</td></tr>
+<tr><td>Py</td><td>{res["Py"]:.2f}</td><td>m</td></tr>
+<tr><td>Pz</td><td>{res["Pz"]:.2f}</td><td>m</td></tr>
+<tr><td>Distância eixo-eixo dos pedestais</td><td>{res["d_eixo_eixo"]:.2f}</td><td>m</td></tr>
+<tr><td>fck</td><td>{res["fck"]:.2f}</td><td>MPa</td></tr>
+<tr><td>Cobrimento</td><td>{res["cobrimento_cm"]:.1f}</td><td>cm</td></tr>
+<tr><td>Peso específico do concreto</td><td>{res["gamma_conc"]:.1f}</td><td>kgf/m³</td></tr>
+<tr><td>Altura da estrutura (até topo do pedestal)</td><td>{res["H_estrutura"]:.2f}</td><td>m</td></tr>
+<tr><td>Área projetada ao vento A</td><td>{res["A_vento"]:.2f}</td><td>m²</td></tr>
+<tr><td>Velocidade básica do vento</td><td>{res["V_kmh"]:.1f}</td><td>km/h</td></tr>
+<tr><td>S1</td><td>{res["S1"]:.2f}</td><td>-</td></tr>
+<tr><td>S2</td><td>{res["S2"]:.2f}</td><td>-</td></tr>
+<tr><td>S3</td><td>{res["S3"]:.2f}</td><td>-</td></tr>
+<tr><td>Número de bases por equipamento</td><td>{res["Nbases"]}</td><td>-</td></tr>
+<tr><td>Peso da estrutura + equipamento</td><td>{res["Peso_equip"]:.1f}</td><td>kgf</td></tr>
+</table>
+
+<h2>2. Geometria e Pesos</h2>
+<ul>
+<li>Volume da sapata V_sapata = {res["V_sapata"]:.3f} m³</li>
+<li>Volume total dos pedestais V_pedestais = {res["V_pedestais"]:.3f} m³</li>
+<li>Volume total de concreto V_total = {res["V_total"]:.3f} m³</li>
+<li>Peso da sapata = {res["peso_sapata"]:.1f} kgf</li>
+<li>Peso dos pedestais = {res["peso_pedestais"]:.1f} kgf</li>
+<li>Peso total do concreto = {res["peso_total_concreto"]:.1f} kgf</li>
+<li>Peso total aplicado (concreto + estrutura/equip.) = {res["Peso_total_aplicado"]:.1f} kgf</li>
+</ul>
+
+<h2>3. Ações de Vento</h2>
+<ul>
+<li>Velocidade de cálculo do vento v<sub>k</sub> = {res["vk"]:.2f} m/s</li>
+<li>Pressão dinâmica q = {res["q"]:.2f} N/m²</li>
+<li>Força de vento na base F<sub>x,vento</sub> = {res["F_xvento"]:.2f} kgf</li>
+<li>Momento devido ao vento M<sub>vento</sub> = {res["Mvento"]:.2f} kgf·m</li>
+</ul>
+
+<h2>4. Tensões na Base da Sapata</h2>
+<ul>
+<li>Tensão admissível do solo (σ_adm) = {res["oadm"]:.2f} kgf/cm² ({res["sigma_adm"]:.1f} kgf/m²)</li>
+<li>Área de base da sapata A = {res["Abase"]:.3f} m²</li>
+<li>Tensão média σ̄ = {res["o_med"]:.1f} kgf/m²</li>
+<li>Tensão máxima σ_max = {res["sigma_max"]:.1f} kgf/m²</li>
+<li>Tensão mínima σ_min = {res["sigma_min"]:.1f} kgf/m²</li>
+</ul>
+
+<h2>5. Verificação de Excentricidade</h2>
+<ul>
+<li>Excentricidade e = {res["e"]:.3f} m</li>
+<li>Limite e_lim = Sx/6 = {res["e_lim"]:.3f} m</li>
+<li>Verificação: 
+<span class="{ 'ok' if res['excentricidade_ok'] else 'nok' }">{exc_ok}</span>
+</li>
+</ul>
+
+<h2>6. Verificações de Tensões</h2>
+<ul>
+<li>Critério σ_max ≤ σ_adm → 
+<span class="{ 'ok' if res['tensao_max_ok'] else 'nok' }">{tmax_ok}</span></li>
+<li>Critério σ_min ≥ 0 (sem tração no solo) → 
+<span class="{ 'ok' if res['tensao_min_ok'] else 'nok' }">{tmin_ok}</span></li>
+</ul>
+
+<h2>7. Verificação ao Cisalhamento</h2>
+<ul>
+<li>Perímetro de cálculo u = {res["u"]:.2f} m</li>
+<li>Profundidade útil aproximada d ≈ 0,8·Sz = {res["d_v"]:.3f} m</li>
+<li>Tensão de cisalhamento atuante v = {res["v"]:.3f} kgf/cm²</li>
+<li>Resistência de cisalhamento do concreto trd = {res["trd"]:.3f} kgf/cm²</li>
+<li>Verificação v ≤ trd → 
+<span class="{ 'ok' if res['cisalhamento_ok'] else 'nok' }">{cis_ok}</span></li>
+</ul>
+
+<h2>8. Altura Geométrica Mínima</h2>
+<ul>
+<li>Altura geométrica mínima H_min = {res["Hmin"]:.3f} m</li>
+<li>Altura adotada Sz = {res["Sz"]:.3f} m</li>
+<li>Verificação Sz ≥ H_min → 
+<span class="{ 'ok' if res['altura_ok'] else 'nok' }">{alt_ok}</span></li>
+</ul>
+
+<h2>9. Comentários Técnicos</h2>
+<p>
+A sapata corrida com dois pedestais foi dimensionada considerando:<br>
+- A interação solo–estrutura com base na tensão admissível obtida via SPT (NBR 6122);<br>
+- As ações de vento seguindo a formulação usual (NBR 6123) e sua resultante aplicada à meia altura da estrutura;<br>
+- As verificações de tensões máximas e mínimas no solo, excentricidade da resultante, cisalhamento no concreto e altura geométrica mínima,
+em consonância com a NBR 6118 e práticas consagradas de fundações superficiais.
+</p>
+
+<h2>10. Conclusão</h2>
+<p>
+Com base nas verificações apresentadas, esta memória de cálculo demonstra, de forma transparente e rastreável, 
+o atendimento (ou não) dos critérios normativos para a fundação em sapata corrida com dois pedestais.
+Eventuais itens marcados como "NÃO ATENDE" indicam a necessidade de revisão geométrica (dimensões da sapata/pedestais) 
+ou reavaliação dos parâmetros de solo, devendo ser ajustados no modelo de cálculo.
+</p>
+
+<hr>
+<p>Relatório gerado automaticamente por BK Engenharia e Tecnologia.</p>
+
+</body>
+</html>
+"""
+    return html
+
 
 def generate_html_report_base_trafo(meta: dict, params: dict, res: dict) -> str:
     """Relatório HTML simplificado para base/bacia de transformador."""
@@ -1735,17 +2173,10 @@ def aba_tubulao_curto():
         st.metric("Escavação", f"{res['escavacao']:.3f} m³")
 
     st.markdown("---")
-    st.markdown("### Modelos 3D e distribuição de tensões")
+    st.markdown("### Distribuição de tensões no solo")
 
-    colg1, colg2 = st.columns(2)
-    with colg1:
-        st.caption("Modelo 3D do Tubulão")
-        fig_tub = plot_tubulao_3d(D, res["H"])
-        st.pyplot(fig_tub)
-    with colg2:
-        st.caption("Distribuição simplificada de tensões no solo")
-        fig_tens = plot_tensoes_3d(res["oadm"], D)
-        st.pyplot(fig_tens)
+    fig_tens = plot_tensoes_3d(res["oadm"], D)
+    st.pyplot(fig_tens)
 
     st.markdown("---")
     st.markdown(
@@ -1850,56 +2281,78 @@ def aba_sapata_radier():
 
     colA, colB, colC = st.columns(3)
     with colA:
-        st.metric("σ_adm (solo)", f"{res['oadm']:.2f} kgf/cm²")
+        st.metric("Tensão admissível (σ_adm)", f"{res['oadm']:.2f} kgf/cm²")
+        st.metric("Área da base", f"{res['Abase']:.3f} m²")
         st.metric("Volume de concreto", f"{res['Volume_concreto']:.3f} m³")
-        st.metric("Peso do concreto", f"{res['Peso_concreto']:.1f} kgf")
     with colB:
+        st.metric("Peso do concreto", f"{res['Peso_concreto']:.1f} kgf")
         st.metric("Peso total", f"{res['Peso_Total']:.1f} kgf")
-        st.metric("om (média)", f"{res['om']:.1f} kgf/m²")
-        st.metric("omax", f"{res['omax']:.1f} kgf/m²")
+        st.metric("FS vertical (solo)", f"{res['FS_vertical']:.2f}")
     with colC:
-        st.metric("FS vertical solo", f"{res['FS_vertical']:.2f}")
-        st.metric("v cisalhamento", f"{res['v']:.3f} kgf/cm²")
-        st.metric("H_sapata geom.", f"{res['Hsapata']:.3f} m")
+        st.metric("σ_sup", f"{res['sigma_sup_kgfcm2']:.3f} kgf/cm²")
+        st.metric("σ_inf", f"{res['sigma_inf_kgfcm2']:.3f} kgf/cm²")
+        st.metric("Excentricidade e", f"{res['e']:.3f} m")
 
     st.markdown("---")
     st.markdown("#### Verificações de segurança")
 
-    c1, c2 = st.columns(2)
-    with c1:
-        st.success("Excentricidade ATENDIDA" if res["excentricidade_ok"] else "Excentricidade NÃO ATENDIDA")
-        st.success("Tensão superior ATENDIDA" if res["tensao_sup_ok"] else "Tensão superior NÃO ATENDIDA")
-        st.success("Tensão inferior ATENDIDA" if res["tensao_inf_ok"] else "Tensão inferior NÃO ATENDIDA")
-        st.success("omax ≤ σ_adm ATENDIDA" if res["omax_ok"] else "omax ≤ σ_adm NÃO ATENDIDA")
-    with c2:
-        st.success("omin ≥ 0 ATENDIDA" if res["omin_ok"] else "omin ≥ 0 NÃO ATENDIDA")
-        st.success("Cisalhamento v ≤ trd ATENDIDO" if res["cisalhamento_ok"] else "Cisalhamento NÃO ATENDIDO")
-        st.success("Altura Sz ≥ H_sapata ATENDIDA" if res["altura_ok"] else "Altura Sz ≥ H_sapata NÃO ATENDIDA")
-        st.info(f"FS_vertical_solo = {res['FS_vertical']:.2f}")
+    col_v1, col_v2 = st.columns(2)
+    with col_v1:
+        st.success("Excentricidade: ATENDIDA" if res["excentricidade_ok"] else "Excentricidade: NÃO ATENDIDA")
+        st.success("σ_sup ≤ σ_adm: ATENDIDO" if res["tensao_sup_ok"] else "σ_sup ≤ σ_adm: NÃO ATENDIDO")
+        st.success("σ_inf ≥ 0: ATENDIDO" if res["tensao_inf_ok"] else "σ_inf ≥ 0: NÃO ATENDIDO")
+    with col_v2:
+        st.success("omax ≤ σ_adm: ATENDIDO" if res["omax_ok"] else "omax ≤ σ_adm: NÃO ATENDIDO")
+        st.success("omin ≥ 0: ATENDIDO" if res["omin_ok"] else "omin ≥ 0: NÃO ATENDIDO")
+        if res["FS_vertical"] >= 1.0:
+            st.success(f"Capacidade vertical do solo ATENDIDA (FS={res['FS_vertical']:.2f})")
+        else:
+            st.error(f"Capacidade vertical do solo NÃO ATENDIDA (FS={res['FS_vertical']:.2f})")
 
     st.markdown("---")
-    st.markdown("#### Estimativa de armaduras (NBR 6118)")
+    st.markdown("#### Verificação de cisalhamento e altura da sapata")
+    col_cis, col_alt = st.columns(2)
+    with col_cis:
+        st.write(f"Perímetro u = {res['u']:.2f} m")
+        st.write(f"Tensão de cisalhamento v = {res['v']:.3f} kgf/cm²")
+        st.write(f"Resistência trd = {res['trd']:.3f} kgf/cm²")
+        if res["cisalhamento_ok"]:
+            st.success("Cisalhamento: ATENDIDO")
+        else:
+            st.error("Cisalhamento: NÃO ATENDIDO")
+    with col_alt:
+        st.write(f"Altura geométrica mínima H_sapata = {res['Hsapata']:.3f} m")
+        st.write(f"Altura adotada Sz = {res['Sz']:.3f} m")
+        if res["altura_ok"]:
+            st.success("Altura da sapata: ATENDIDA")
+        else:
+            st.error("Altura da sapata: NÃO ATENDIDA")
 
-    texto_arm = (
-        f"As_x (necessária) ≈ {res['As_x']:.2f} cm²/m\n"
-        f"As_y (necessária) ≈ {res['As_y']:.2f} cm²/m\n"
-        f"As_mín_x ≈ {res['As_min_x']:.2f} cm²/m | As_mín_y ≈ {res['As_min_y']:.2f} cm²/m\n"
-        f"As_máx ≈ {res['As_max']:.2f} cm²/m"
+    st.markdown("---")
+    st.markdown("#### Armaduras (por metro de largura)")
+
+    texto_arm_sapata = (
+        f"As_x necessária ≈ {res['As_x']:.2f} cm²/m\n"
+        f"As_y necessária ≈ {res['As_y']:.2f} cm²/m\n"
+        f"As_min_x ≈ {res['As_min_x']:.2f} cm²/m\n"
+        f"As_min_y ≈ {res['As_min_y']:.2f} cm²/m\n"
+        f"As_máx (limite de norma) ≈ {res['As_max']:.2f} cm²/m"
     )
-    st.code(texto_arm, language="text")
+    st.code(texto_arm_sapata, language="text")
 
     st.markdown("---")
-    st.markdown("### Modelos 3D e distribuição de tensões")
+    st.markdown("### Modelos gráficos da sapata")
 
-    g1, g2 = st.columns(2)
-    with g1:
-        st.caption("Modelo 3D da Sapata")
-        fig_sap = plot_sapata_3d(Px, Py, Pz, Sx, Sy, Sz)
-        st.pyplot(fig_sap)
-    with g2:
-        st.caption("Distribuição de tensões na sapata")
-        fig_sig = plot_tensoes_sapata(res)
-        st.pyplot(fig_sig)
+    col_fig1, col_fig2 = st.columns(2)
+    with col_fig1:
+        st.caption("Geometria 3D da Sapata")
+        fig_sapata = plot_sapata_3d(Px, Py, Pz, Sx, Sy, Sz)
+        st.pyplot(fig_sapata, use_container_width=True)
+
+    with col_fig2:
+        st.caption("Distribuição de Tensões no Solo")
+        fig_tens_sapata = plot_tensoes_sapata(res)
+        st.pyplot(fig_tens_sapata, use_container_width=True)
 
     st.markdown("---")
     st.markdown(
@@ -1907,33 +2360,80 @@ def aba_sapata_radier():
         f"por **BK Engenharia e Tecnologia**."
     )
 
-    html_report = generate_html_report_sapata(meta, params, res)
+    html_report_sapata = generate_html_report_sapata(meta, params, res)
     st.download_button(
         label="Baixar relatório em HTML (Sapata / Radier)",
-        data=html_report.encode("utf-8"),
+        data=html_report_sapata.encode("utf-8"),
         file_name="relatorio_sapata.html",
         mime="text/html",
     )
 
-
-def aba_sapata_corrida():
-    st.subheader("Sapata Corrida / Radier Especial")
+def aba_sapata_corrida_dupla():
+    st.subheader("Sapata Corrida com Dois Pedestais")
 
     with st.expander("Informações gerais do projeto", expanded=True):
         col1, col2 = st.columns(2)
         with col1:
-            cliente = st.text_input("Cliente (Corrida/Radier)", value="ENERGISA - ES", key="corr_cliente")
-            projeto = st.text_input("Projeto (Corrida/Radier)", value="Subestação LAGARTOS II", key="corr_proj")
+            cliente = st.text_input("Cliente (Sapata Corrida)", value="ENERGISA - ES", key="sap_corr_cliente")
+            projeto = st.text_input("Projeto (Sapata Corrida)", value="SE PAC / SE SEN / SE AAL / SE EPT", key="sap_corr_proj")
         with col2:
-            documento = st.text_input("Documento (Corrida/Radier)", value="MC Sapata Corrida / Radier Especial", key="corr_doc")
-            referencia = st.text_input("Referência (Corrida/Radier)", value="ESE-2LAG-209-047 - Relatório Sondagem", key="corr_ref")
+            documento = st.text_input("Documento (Sapata Corrida)", value="Memória de Cálculo - Sapata Corrida 2 Pedestais", key="sap_corr_doc")
+            referencia = st.text_input("Referência (Sapata Corrida)", value="Relatório de Sondagem / NBR 6122 / NBR 6118", key="sap_corr_ref")
 
     st.markdown("---")
+    st.markdown("### Dados de entrada – Sapata Corrida com 2 Pedestais")
 
-    tipo = st.selectbox(
-        "Tipo de fundação a dimensionar",
-        options=["Sapata Corrida (faixa de 1,0 m)", "Radier Especial (bloco de maior área)"],
-        index=0,
+    with st.form("form_sapata_corrida_dupla"):
+        col1, col2, col3 = st.columns(3)
+
+        with col1:
+            Sx = st.number_input("Sx (m) – comprimento sapata", value=1.60)
+            Sy = st.number_input("Sy (m) – largura sapata", value=1.60)
+            Sz = st.number_input("Sz (m) – altura sapata", value=0.50)
+
+            Px = st.number_input("Px (m) – pedestal (X)", value=0.30)
+            Py = st.number_input("Py (m) – pedestal (Y)", value=1.30)
+            Pz = st.number_input("Pz (m) – altura pedestal", value=0.70)
+
+            d_eixo_eixo = st.number_input("Distância eixo-a-eixo entre pedestais (m)", value=0.80)
+
+        with col2:
+            NSPT = st.number_input("SPT (NSPT - últimos 30 cm)", value=4.0, min_value=1.0)
+            fck = st.number_input("fck (MPa)", value=25.0)
+            cobrimento_cm = st.number_input("Cobrimento nominal (cm)", value=4.0)
+            gamma_conc = st.number_input("Peso específico do concreto (kgf/m³)", value=2500.0)
+
+            H_estrutura = st.number_input("Altura da estrutura (até topo do pedestal) (m)", value=1.85)
+            A_vento = st.number_input("Área projetada ao vento A (m²)", value=0.80)
+            Peso_equip = st.number_input("Peso da estrutura + equipamento (kgf)", value=430.0)
+
+        with col3:
+            V_kmh = st.number_input("Velocidade básica do vento (km/h)", value=150.0)
+            S1 = st.number_input("S1 (topografia)", value=1.0)
+            S2 = st.number_input("S2 (rugosidade)", value=0.88)
+            S3 = st.number_input("S3 (estatístico)", value=1.1)
+            Nbases = st.number_input("Número de bases por equipamento", value=1, min_value=1)
+
+        submitted = st.form_submit_button("Calcular Sapata Corrida 2 Pedestais")
+
+    if not submitted:
+        st.info("Preencha os dados e clique em **Calcular Sapata Corrida 2 Pedestais**.")
+        return
+
+    params = dict(
+        Sx=Sx, Sy=Sy, Sz=Sz,
+        Px=Px, Py=Py, Pz=Pz,
+        d_eixo_eixo=d_eixo_eixo,
+        NSPT=NSPT,
+        fck=fck,
+        cobrimento_cm=cobrimento_cm,
+        gamma_conc=gamma_conc,
+        H_estrutura=H_estrutura,
+        A_vento=A_vento,
+        V_kmh=V_kmh,
+        S1=S1, S2=S2, S3=S3,
+        Nbases=Nbases,
+        Peso_equip=Peso_equip,
     )
 
     meta = dict(
@@ -1943,333 +2443,163 @@ def aba_sapata_corrida():
         referencia=referencia,
     )
 
-    # SAPATA CORRIDA – modelada como faixa de 1,0 m
-    if tipo.startswith("Sapata Corrida"):
-        st.markdown("### Dados de entrada – Sapata Corrida (faixa de 1,0 m)")
+    res = calcula_sapata_corrida_duplo(params)
+    st.markdown("---")
+    st.markdown(
+        f"Memória gerada em {datetime.now().strftime('%d/%m/%Y %H:%M')} "
+        f"por **BK Engenharia e Tecnologia**."
+    )
 
-        with st.form("form_sapata_corrida"):
-            col1, col2, col3 = st.columns(3)
+    html_report = generate_html_report_sapata_corrida_dupla(meta, params, res)
+    st.download_button(
+        label="Baixar relatório em HTML (Sapata Corrida 2 Pedestais)",
+        data=html_report.encode("utf-8"),
+        file_name="relatorio_sapata_corrida_2_pedestais.html",
+        mime="text/html",
+    )
 
-            with col1:
-                B = st.number_input("B (m) – largura da sapata", value=1.20)
-                Sz = st.number_input("Sz (m) – espessura da sapata", value=0.40)
-                Px = st.number_input("Px (m) – largura da parede / viga", value=0.30)
-                Pz = st.number_input("Pz (m) – altura do pedestal / viga", value=0.30)
-                NSPT = st.number_input("SPT (NSPT - média dos últimos 30 cm)", value=6.0, min_value=1.0)
+    st.markdown("### Resultados principais")
 
-            with col2:
-                carga_linear = st.number_input("Carga linear de cálculo (kgf/m)", value=500.0)
-                fck = st.number_input("fck (MPa)", value=25.0)
-                cobrimento_cm = st.number_input("Cobrimento armadura (cm)", value=4.0)
-                gamma_conc = st.number_input("Peso específico do concreto (kgf/m³)", value=2500.0)
-                Solo = st.number_input("Peso específico natural do solo (kgf/m³)", value=1850.0)
-                y_agua = st.number_input("Peso da água / empuxo (kgf/m³)", value=800.0)
+    colA, colB, colC = st.columns(3)
+    with colA:
+        st.metric("Volume total de concreto", f"{res['V_total']:.3f} m³")
+        st.metric("Peso total do concreto", f"{res['peso_total_concreto']:.1f} kgf")
+        st.metric("Peso total aplicado", f"{res['Peso_total_aplicado']:.1f} kgf")
+    with colB:
+        st.metric("σ_adm solo", f"{res['oadm']:.2f} kgf/cm²")
+        st.metric("σ_max (solo)", f"{res['sigma_max']:.1f} kgf/m²")
+        st.metric("σ_min (solo)", f"{res['sigma_min']:.1f} kgf/m²")
+    with colC:
+        st.metric("Excentricidade e", f"{res['e']:.3f} m")
+        st.metric("Limite e_lim", f"{res['e_lim']:.3f} m")
+        st.metric("Vento Mvento", f"{res['Mvento']:.2f} kgf·m")
 
-            with col3:
-                H_total = st.number_input("Altura estrutura+equip (m)", value=0.0)
-                L_est_equip = st.number_input("Largura proj. ao vento (m)", value=0.0)
-                V_kmh = st.number_input("Velocidade do vento (km/h)", value=0.0)
-                S1 = st.number_input("S1 (topografia)", value=1.0)
-                S2 = st.number_input("S2 (rugosidade)", value=1.0)
-                S3 = st.number_input("S3 (estatístico)", value=1.0)
-                H_tracionamento = st.number_input("Altura de tracionamento (m)", value=0.0)
-                Tcabo = st.number_input("Tração em cabos (kgf)", value=0.0)
-                Ncabos = st.number_input("Número de cabos", value=0, min_value=0)
-                Angulo_tracao = st.number_input("Ângulo dos cabos (graus)", value=0.0)
-                F_ext = st.number_input("Outras forças horizontais F_ext (kgf)", value=0.0)
+    st.markdown("---")
+    st.markdown("#### Verificações de segurança")
 
-            submitted = st.form_submit_button("Calcular Sapata Corrida")
+    col_v1, col_v2 = st.columns(2)
+    with col_v1:
+        if res["excentricidade_ok"]:
+            st.success("Excentricidade: ATENDIDA (e ≤ Sx/6)")
+        else:
+            st.error("Excentricidade: NÃO ATENDIDA (e > Sx/6)")
 
-        if not submitted:
-            st.info("Preencha os dados e clique em **Calcular Sapata Corrida**.")
-            return
+        if res["tensao_max_ok"]:
+            st.success("Tensão máxima: ATENDIDA (σ_max ≤ σ_adm)")
+        else:
+            st.error("Tensão máxima: NÃO ATENDIDA (σ_max > σ_adm)")
 
-        # Faixa de 1,0 m
-        Sx = B
-        Sy = 1.0
-        Sz_val = Sz
-        Px_val = Px
-        Py_val = 1.0
-        Pz_val = Pz
+        if res["tensao_min_ok"]:
+            st.success("Tensão mínima: ATENDIDA (σ_min ≥ 0)")
+        else:
+            st.error("Tensão mínima: NÃO ATENDIDA (σ_min < 0 – tração no solo)")
 
-        Peso_Estrutura_Equip = carga_linear  # kgf/m
+    with col_v2:
+        st.write(f"Tensão de cisalhamento v = {res['v']:.3f} kgf/cm²")
+        st.write(f"Resistência trd = {res['trd']:.3f} kgf/cm²")
+        if res["cisalhamento_ok"]:
+            st.success("Cisalhamento: ATENDIDO (v ≤ trd)")
+        else:
+            st.error("Cisalhamento: NÃO ATENDIDO (v > trd)")
 
-        params = dict(
-            Px=Px_val, Py=Py_val, Pz=Pz_val,
-            Sx=Sx, Sy=Sy, Sz=Sz_val,
-            NSPT=NSPT,
-            H_total=H_total,
-            L_est_equip=L_est_equip,
-            V_kmh=V_kmh,
-            S1=S1, S2=S2, S3=S3,
-            H_tracionamento=H_tracionamento,
-            Tcabo=Tcabo,
-            Ncabos=Ncabos,
-            Angulo_tracao=Angulo_tracao,
-            F_ext=F_ext,
-            fck=fck,
-            cobrimento_cm=cobrimento_cm,
-            Peso_Estrutura_Equip=Peso_Estrutura_Equip,
-            gamma_conc=gamma_conc,
-            Solo=Solo,
-            y_agua=y_agua,
-        )
+        st.write(f"Altura geométrica mínima Hmin = {res['Hmin']:.3f} m")
+        st.write(f"Altura adotada Sz = {res['Sz']:.3f} m")
+        if res["altura_ok"]:
+            st.success("Altura da sapata: ATENDIDA (Sz ≥ Hmin)")
+        else:
+            st.error("Altura da sapata: NÃO ATENDIDA (Sz < Hmin)")
 
-        res = calcula_sapata(params)
+    st.markdown("---")
+    st.markdown("### Modelos gráficos da sapata corrida")
 
-        st.markdown("### Resultados principais (por metro de sapata corrida)")
+    col_fig1, col_fig2 = st.columns(2)
+    with col_fig1:
+        st.caption("Geometria 3D – Sapata Corrida com 2 Pedestais")
+        fig_geom = plot_sapata_corrida_duplo_3d(res)
+        st.pyplot(fig_geom, use_container_width=True)
 
-        colA, colB, colC = st.columns(3)
-        with colA:
-            st.metric("σ_adm (solo)", f"{res['oadm']:.2f} kgf/cm²")
-            st.metric("Volume de concreto (por m)", f"{res['Volume_concreto']:.3f} m³/m")
-            st.metric("Peso do concreto (por m)", f"{res['Peso_concreto']:.1f} kgf/m")
-        with colB:
-            st.metric("Carga linear total (entrada)", f"{carga_linear:.1f} kgf/m")
-            st.metric("om (média)", f"{res['om']:.1f} kgf/m²")
-            st.metric("omax", f"{res['omax']:.1f} kgf/m²")
-        with colC:
-            st.metric("FS vertical solo", f"{res['FS_vertical']:.2f}")
-            st.metric("v cisalhamento", f"{res['v']:.3f} kgf/cm²")
-            st.metric("H_sapata geom.", f"{res['Hsapata']:.3f} m")
+    with col_fig2:
+        st.caption("Distribuição de Tensões na Base")
+        fig_tens = plot_tensoes_sapata_corrida_duplo(res)
+        st.pyplot(fig_tens, use_container_width=True)
 
-        st.markdown("---")
-        st.markdown("#### Verificações de segurança")
+    st.markdown("---")
+    st.markdown(
+        f"Memória gerada em {datetime.now().strftime('%d/%m/%Y %H:%M')} "
+        f"por **BK Engenharia e Tecnologia**."
+    )
 
-        c1, c2 = st.columns(2)
-        with c1:
-            st.success("Excentricidade ATENDIDA" if res["excentricidade_ok"] else "Excentricidade NÃO ATENDIDA")
-            st.success("Tensão superior ATENDIDA" if res["tensao_sup_ok"] else "Tensão superior NÃO ATENDIDA")
-            st.success("Tensão inferior ATENDIDA" if res["tensao_inf_ok"] else "Tensão inferior NÃO ATENDIDA")
-            st.success("omax ≤ σ_adm ATENDIDA" if res["omax_ok"] else "omax ≤ σ_adm NÃO ATENDIDA")
-        with c2:
-            st.success("omin ≥ 0 ATENDIDA" if res["omin_ok"] else "omin ≥ 0 NÃO ATENDIDA")
-            st.success("Cisalhamento v ≤ trd ATENDIDO" if res["cisalhamento_ok"] else "Cisalhamento NÃO ATENDIDO")
-            st.success("Altura Sz ≥ H_sapata ATENDIDA" if res["altura_ok"] else "Altura Sz ≥ H_sapata NÃO ATENDIDA")
-            st.info(f"FS_vertical_solo = {res['FS_vertical']:.2f}")
-
-        st.markdown("---")
-        st.markdown("#### Estimativa de armaduras (por metro de sapata corrida)")
-
-        texto_arm = (
-            f"As_x (necessária) ≈ {res['As_x']:.2f} cm²/m\n"
-            f"As_y (necessária) ≈ {res['As_y']:.2f} cm²/m\n"
-            f"As_mín_x ≈ {res['As_min_x']:.2f} cm²/m | As_mín_y ≈ {res['As_min_y']:.2f} cm²/m\n"
-            f"As_máx ≈ {res['As_max']:.2f} cm²/m"
-        )
-        st.code(texto_arm, language="text")
-
-        st.markdown("---")
-        st.markdown("### Modelo 3D e distribuição de tensões (faixa de 1,0 m)")
-
-        g1, g2 = st.columns(2)
-        with g1:
-            st.caption("Modelo 3D da faixa de sapata corrida (1,0 m)")
-            fig_sap = plot_sapata_3d(Px_val, Py_val, Pz_val, Sx, Sy, Sz_val)
-            st.pyplot(fig_sap)
-        with g2:
-            st.caption("Distribuição de tensões na faixa da sapata")
-            fig_sig = plot_tensoes_sapata(res)
-            st.pyplot(fig_sig)
-
-        st.markdown("---")
-        st.markdown(
-            f"Memória gerada em {datetime.now().strftime('%d/%m/%Y %H:%M')} "
-            f"por **BK Engenharia e Tecnologia**."
-        )
-
-        html_report = generate_html_report_sapata(meta, params, res)
-        st.download_button(
-            label="Baixar relatório em HTML (Sapata Corrida - por metro)",
-            data=html_report.encode("utf-8"),
-            file_name="relatorio_sapata_corrida.html",
-            mime="text/html",
-        )
-
-    # RADIER ESPECIAL
-    else:
-        st.markdown("### Dados de entrada – Radier Especial (bloco de maior área)")
-
-        with st.form("form_radier_especial"):
-            col1, col2, col3 = st.columns(3)
-
-            with col1:
-                Sx = st.number_input("Sx (m) – dimensão 1 do radier", value=5.0)
-                Sy = st.number_input("Sy (m) – dimensão 2 do radier", value=4.0)
-                Sz = st.number_input("Sz (m) – espessura do radier", value=0.40)
-                Px = st.number_input("Px (m) – largura equivalente da área carregada", value=2.0)
-                Py = st.number_input("Py (m) – comprimento equivalente da área carregada", value=2.0)
-                Pz = st.number_input("Pz (m) – altura do pedestal/mureta", value=0.30)
-                NSPT = st.number_input("SPT (NSPT - média dos últimos 30 cm)", value=6.0, min_value=1.0)
-
-            with col2:
-                Peso_total_radier = st.number_input("Peso total atuando no radier (kgf)", value=5000.0)
-                fck = st.number_input("fck (MPa)", value=25.0)
-                cobrimento_cm = st.number_input("Cobrimento armadura (cm)", value=4.0)
-                gamma_conc = st.number_input("Peso específico do concreto (kgf/m³)", value=2500.0)
-                Solo = st.number_input("Peso específico natural do solo (kgf/m³)", value=1850.0)
-                y_agua = st.number_input("Peso da água / empuxo (kgf/m³)", value=800.0)
-
-            with col3:
-                H_total = st.number_input("Altura estrutura+equip (m)", value=2.50)
-                L_est_equip = st.number_input("Largura proj. ao vento (m)", value=3.0)
-                V_kmh = st.number_input("Velocidade do vento (km/h)", value=150.0)
-                S1 = st.number_input("S1 (topografia)", value=1.0)
-                S2 = st.number_input("S2 (rugosidade)", value=0.88)
-                S3 = st.number_input("S3 (estatístico)", value=1.1)
-                H_tracionamento = st.number_input("Altura de tracionamento (m)", value=0.0)
-                Tcabo = st.number_input("Tração em cabos (kgf)", value=0.0)
-                Ncabos = st.number_input("Número de cabos", value=0, min_value=0)
-                Angulo_tracao = st.number_input("Ângulo dos cabos (graus)", value=0.0)
-                F_ext = st.number_input("Outras forças horizontais F_ext (kgf)", value=0.0)
-
-            submitted = st.form_submit_button("Calcular Radier Especial")
-
-        if not submitted:
-            st.info("Preencha os dados e clique em **Calcular Radier Especial**.")
-            return
-
-        params = dict(
-            Px=Px, Py=Py, Pz=Pz,
-            Sx=Sx, Sy=Sy, Sz=Sz,
-            NSPT=NSPT,
-            H_total=H_total,
-            L_est_equip=L_est_equip,
-            V_kmh=V_kmh,
-            S1=S1, S2=S2, S3=S3,
-            H_tracionamento=H_tracionamento,
-            Tcabo=Tcabo,
-            Ncabos=Ncabos,
-            Angulo_tracao=Angulo_tracao,
-            F_ext=F_ext,
-            fck=fck,
-            cobrimento_cm=cobrimento_cm,
-            Peso_Estrutura_Equip=Peso_total_radier,
-            gamma_conc=gamma_conc,
-            Solo=Solo,
-            y_agua=y_agua,
-        )
-
-        res = calcula_sapata(params)
-
-        st.markdown("### Resultados principais – Radier Especial")
-
-        colA, colB, colC = st.columns(3)
-        with colA:
-            st.metric("σ_adm (solo)", f"{res['oadm']:.2f} kgf/cm²")
-            st.metric("Volume de concreto", f"{res['Volume_concreto']:.3f} m³")
-            st.metric("Peso do concreto", f"{res['Peso_concreto']:.1f} kgf")
-        with colB:
-            st.metric("Peso total (estrutura+concreto)", f"{res['Peso_Total']:.1f} kgf")
-            st.metric("om (média)", f"{res['om']:.1f} kgf/m²")
-            st.metric("omax", f"{res['omax']:.1f} kgf/m²")
-        with colC:
-            st.metric("FS vertical solo", f"{res['FS_vertical']:.2f}")
-            st.metric("v cisalhamento", f"{res['v']:.3f} kgf/cm²")
-            st.metric("H_sapata geom.", f"{res['Hsapata']:.3f} m")
-
-        st.markdown("---")
-        st.markdown("#### Verificações de segurança – Radier Especial")
-
-        c1, c2 = st.columns(2)
-        with c1:
-            st.success("Excentricidade ATENDIDA" if res["excentricidade_ok"] else "Excentricidade NÃO ATENDIDA")
-            st.success("Tensão superior ATENDIDA" if res["tensao_sup_ok"] else "Tensão superior NÃO ATENDIDA")
-            st.success("Tensão inferior ATENDIDA" if res["tensao_inf_ok"] else "Tensão inferior NÃO ATENDIDA")
-            st.success("omax ≤ σ_adm ATENDIDA" if res["omax_ok"] else "omax ≤ σ_adm NÃO ATENDIDA")
-        with c2:
-            st.success("omin ≥ 0 ATENDIDA" if res["omin_ok"] else "omin ≥ 0 NÃO ATENDIDA")
-            st.success("Cisalhamento v ≤ trd ATENDIDO" if res["cisalhamento_ok"] else "Cisalhamento NÃO ATENDIDO")
-            st.success("Altura Sz ≥ H_sapata ATENDIDA" if res["altura_ok"] else "Altura Sz ≥ H_sapata NÃO ATENDIDA")
-            st.info(f"FS_vertical_solo = {res['FS_vertical']:.2f}")
-
-        st.markdown("---")
-        st.markdown("#### Estimativa de armaduras – Radier Especial")
-
-        texto_arm = (
-            f"As_x (necessária) ≈ {res['As_x']:.2f} cm²/m\n"
-            f"As_y (necessária) ≈ {res['As_y']:.2f} cm²/m\n"
-            f"As_mín_x ≈ {res['As_min_x']:.2f} cm²/m | As_mín_y ≈ {res['As_min_y']:.2f} cm²/m\n"
-            f"As_máx ≈ {res['As_max']:.2f} cm²/m"
-        )
-        st.code(texto_arm, language="text")
-
-        st.markdown("---")
-        st.markdown("### Modelos 3D e distribuição de tensões – Radier Especial")
-
-        g1, g2 = st.columns(2)
-        with g1:
-            st.caption("Modelo 3D do Radier Especial")
-            fig_sap = plot_sapata_3d(Px, Py, Pz, Sx, Sy, Sz)
-            st.pyplot(fig_sap)
-        with g2:
-            st.caption("Distribuição de tensões no radier")
-            fig_sig = plot_tensoes_sapata(res)
-            st.pyplot(fig_sig)
-
-        st.markdown("---")
-        st.markdown(
-            f"Memória gerada em {datetime.now().strftime('%d/%m/%Y %H:%M')} "
-            f"por **BK Engenharia e Tecnologia**."
-        )
-
-        html_report = generate_html_report_sapata(meta, params, res)
-        st.download_button(
-            label="Baixar relatório em HTML (Radier Especial)",
-            data=html_report.encode("utf-8"),
-            file_name="relatorio_radier_especial.html",
-            mime="text/html",
-        )
+    # Opcional: relatório HTML específico para sapata corrida
+    # (pode ser implementado depois, mantendo o padrão dos demais)
 
 
-def aba_base_transformador():
-    st.subheader("Base e Bacia de Transformador Pesado")
+def aba_base_bacia_trafo():
+    st.subheader("Base / Radier e Bacia de Transformador Pesado (2 pedestais)")
 
     with st.expander("Informações gerais do projeto", expanded=True):
         col1, col2 = st.columns(2)
         with col1:
-            cliente = st.text_input("Cliente (Trafo)", value="ENERGISA - ES", key="trafo_cliente")
-            projeto = st.text_input("Projeto (Trafo)", value="Subestação LAGARTOS II", key="trafo_proj")
+            cliente = st.text_input("Cliente (Base Trafo)", value="ENERGISA - ES", key="trafo_cliente")
+            projeto = st.text_input("Projeto (Base Trafo)", value="Subestação LAGARTOS II", key="trafo_proj")
         with col2:
-            documento = st.text_input("Documento (Trafo)", value="MC Base e Bacia Trafo 69/13,8kV", key="trafo_doc")
-            referencia = st.text_input("Referência (Trafo)", value="ESE-2LAG-209-047 - Relatório Sondagem", key="trafo_ref")
+            documento = st.text_input("Documento (Base Trafo)", value="MC Base e Bacia Transformador", key="trafo_doc")
+            referencia = st.text_input("Referência (Base Trafo)", value="Relatório Geotécnico / NBR 13231", key="trafo_ref")
 
     st.markdown("---")
-    st.markdown("### Dados de entrada – Base e Bacia do Transformador")
+    st.markdown("### Dados de entrada – Transformador, Radier, Bacia e Estacas")
 
     with st.form("form_base_trafo"):
         col1, col2, col3 = st.columns(3)
 
         with col1:
-            Peso_transformador_tf = st.number_input("Peso do transformador (tf)", value=28.5)
-            Volume_oleo_litros = st.number_input("Volume de óleo (L)", value=8000.0)
-            sigma_adm_superficie = st.number_input("σ_adm superfície (kgf/cm²)", value=0.10)
-            sigma_adm_profundidade = st.number_input("σ_adm profundidade (kgf/cm²)", value=1.00)
-            profundidade_escavacao = st.number_input("Profundidade de escavação (m)", value=12.0)
+            Peso_transformador_tf = st.number_input("Peso do transformador (tf)", value=60.0)
+            Volume_oleo_litros = st.number_input("Volume de óleo (L)", value=30000.0)
+            sigma_adm_superficie = st.number_input("σ_adm superfície (kgf/cm²)", value=0.30)
+            sigma_adm_profundidade = st.number_input("σ_adm profundidade (kgf/cm²)", value=0.40)
+            profundidade_escavacao = st.number_input("Profundidade da escavação (m)", value=2.0)
 
         with col2:
-            Densidade_brita_tf_m3 = st.number_input("Densidade da brita (tf/m³)", value=1.3)
-            densidade_concreto_tf_m3 = st.number_input("Densidade do concreto (tf/m³)", value=2.5)
-            L_radier_principal = st.number_input("Comprimento do radier (m)", value=6.15)
-            W_radier_principal = st.number_input("Largura do radier (m)", value=6.70)
-            H_radier_principal = st.number_input("Espessura do radier (m)", value=0.15)
-            Comprimento_bacia = st.number_input("Comprimento da bacia (m)", value=6.15)
-            Largura_bacia = st.number_input("Largura da bacia (m)", value=6.70)
-            Altura_bacia = st.number_input("Altura da bacia (m)", value=0.40)
+            Densidade_brita_tf_m3 = st.number_input("Densidade brita (tf/m³)", value=1.7)
+            densidade_concreto_tf_m3 = st.number_input("Densidade concreto (tf/m³)", value=2.5)
+
+            st.markdown("**Dimensões do radier principal**")
+            L_radier_principal = st.number_input("Comprimento radier (m)", value=6.0)
+            W_radier_principal = st.number_input("Largura radier (m)", value=4.0)
+            H_radier_principal = st.number_input("Altura radier (m)", value=0.60)
 
         with col3:
-            L_pedestal = st.number_input("Comprimento pedestal (m)", value=4.70)
-            W_pedestal = st.number_input("Largura pedestal (m)", value=0.60)
-            H_pedestal = st.number_input("Altura pedestal (m)", value=0.40)
-            espacamento_entre_pedestais = st.number_input("Espaçamento entre pedestais (m)", value=1.50)
-            diametro_estaca = st.number_input("Diâmetro estaca (m)", value=0.80)
-            profundidade_estaca = st.number_input("Profundidade estaca (m)", value=12.0)
+            st.markdown("**Pedestais (2 unidades)**")
+            L_pedestal = st.number_input("Comprimento pedestal (m)", value=2.0)
+            W_pedestal = st.number_input("Largura pedestal (m)", value=1.5)
+            H_pedestal = st.number_input("Altura pedestal (m)", value=1.2)
+            espacamento_entre_pedestais = st.number_input("Espaçamento entre pedestais (m)", value=1.0)
+
+        st.markdown("---")
+        st.markdown("### Dimensões da bacia de contenção")
+
+        colb1, colb2, colb3 = st.columns(3)
+        with colb1:
+            Comprimento_bacia = st.number_input("Comprimento bacia (m)", value=8.0)
+        with colb2:
+            Largura_bacia = st.number_input("Largura bacia (m)", value=6.0)
+        with colb3:
+            Altura_bacia = st.number_input("Altura bacia (m)", value=1.2)
+
+        st.markdown("---")
+        st.markdown("### Estacas (opcional)")
+
+        cole1, cole2, cole3 = st.columns(3)
+        with cole1:
+            diametro_estaca = st.number_input("Diâmetro da estaca (m)", value=0.4)
+        with cole2:
+            profundidade_estaca = st.number_input("Profundidade da estaca (m)", value=12.0)
+        with cole3:
             usar_blocos = st.checkbox("Usar blocos de coroamento nas estacas", value=True)
 
-        submitted = st.form_submit_button("Calcular Base / Bacia")
+        submitted = st.form_submit_button("Calcular Base / Bacia do Transformador")
 
     if not submitted:
-        st.info("Preencha os dados e clique em **Calcular Base / Bacia**.")
+        st.info("Preencha os dados e clique em **Calcular Base / Bacia do Transformador**.")
         return
 
     params = dict(
@@ -2308,71 +2638,86 @@ def aba_base_transformador():
 
     colA, colB, colC = st.columns(3)
     with colA:
-        st.metric("Peso total (trafo+fundação+brita)", f"{res['Peso_total_tf']:.2f} tf")
-        st.metric("σ_médio no solo", f"{res['sigma_medio_kgfcm2']:.3f} kgf/cm²")
-        st.metric("σ_adm superfície", f"{res['sigma_adm_superficie']:.3f} kgf/cm²")
+        st.metric("Área radier", f"{res['Area_radier_principal_m2']:.2f} m²")
+        st.metric("Volume total concreto", f"{res['Vol_total_concreto_m3']:.2f} m³")
+        st.metric("Peso total fundação", f"{res['Peso_total_fundacao_tf']:.2f} tf")
     with colB:
-        st.metric("σ_max (pior caso)", f"{res['sigma_max_pior_kgfcm2']:.3f} kgf/cm²")
-        st.metric("Tipo de fundação", res["tipo_fundacao"])
-        st.metric("Número de estacas", f"{res['num_estacas']}")
+        st.metric("Peso brita", f"{res['Peso_brita_tf']:.2f} tf")
+        st.metric("Peso total (trafo+fund.)", f"{res['Peso_total_tf']:.2f} tf")
+        st.metric("σ_médio", f"{res['sigma_medio_kgfcm2']:.3f} kgf/cm²")
     with colC:
-        st.metric("Volume total de concreto", f"{res['Vol_total_concreto_m3']:.2f} m³")
-        st.metric("Aço total estimado", f"{res['peso_total_aco_kg']:.1f} kg")
-        st.metric("FS estacas (aprox.)", f"{res['FS_estacas']:.2f}" if res["usar_estacas"] else "—")
+        st.metric("σ_max pior caso", f"{res['sigma_max_pior_kgfcm2']:.3f} kgf/cm²")
+        st.metric("σ_adm superfície", f"{res['sigma_adm_superficie']:.3f} kgf/cm²")
+        st.metric("Tipo de fundação", res["tipo_fundacao"])
 
     st.markdown("---")
-    st.markdown("#### Casos de carregamento e tensões na superfície")
+    st.markdown("#### Verificações de tensões nos casos de carregamento")
 
     for i, c in enumerate(res["casos"], start=1):
-        ok = c["status"] == "ATENDIDO"
+        status_color = "success" if c["status"] == "ATENDIDO" else "error"
         texto = (
-            f"{c['descricao']} – M = {c['M_tf_m']:.2f} tf·m | "
+            f"Caso {i} – {c['descricao']} | "
+            f"M = {c['M_tf_m']:.2f} tf·m | "
             f"σ_max = {c['sigma_max_kgfcm2']:.3f} kgf/cm² → {c['status']}"
         )
-        if ok:
-            st.success(texto)
-        else:
-            st.error(texto)
+        getattr(st, status_color)(texto)
 
     st.markdown("---")
-    st.markdown("#### Verificação da bacia de contenção (NBR 13231)")
-
-    colb1, colb2, colb3 = st.columns(3)
-    with colb1:
-        st.metric("Volume de óleo", f"{res['Volume_oleo_litros']:.1f} L")
-    with colb2:
-        st.metric("Volume requerido (20% do óleo)", f"{res['target_volume_m3']:.2f} m³")
-    with colb3:
-        st.metric("Volume útil da bacia (80%)", f"{res['Volume_util_bacia_m3']:.2f} m³")
-
-    if res["bacia_atende"]:
-        st.success("Bacia ATENDE à NBR 13231 para volume de contenção.")
-    else:
-        st.error("Bacia NÃO ATENDE à NBR 13231 – necessário aumentar dimensões ou altura útil.")
-
-    st.markdown("---")
-    st.markdown("### Gráficos – Base do Transformador")
-
-    g1, g2 = st.columns(2)
-    with g1:
-        st.caption("Distribuição de tensões no solo (Caso 2)")
-        fig_tens = plot_tensoes_radier_base_trafo(res)
-        st.pyplot(fig_tens)
-    with g2:
-        st.caption("Arranjo das estacas sob o radier")
-        fig_arr = plot_arranjo_estacas_base_trafo(res)
-        st.pyplot(fig_arr)
-
-    st.markdown("---")
-    st.caption("Modelo 3D da fundação do transformador")
-    fig_3d = plot_3d_fundacao_base_trafo(res)
-    st.pyplot(fig_3d)
+    st.markdown("#### Estacas (se necessárias)")
 
     if res["usar_estacas"] and res["num_estacas"] > 0:
-        st.markdown("---")
-        st.caption("Comparação de recalque estimado nas estacas (didático)")
-        fig_rec = plot_recalque_estacas_base_trafo(res)
-        st.pyplot(fig_rec)
+        colE1, colE2, colE3 = st.columns(3)
+        with colE1:
+            st.metric("Número de estacas", f"{res['num_estacas']}")
+            st.metric("Capacidade / estaca", f"{res['capacidade_estaca_kgf']:.0f} kgf")
+        with colE2:
+            st.metric("Carga / estaca", f"{res['carga_por_estaca_kgf']:.0f} kgf")
+            st.metric("FS estacas", f"{res['FS_estacas']:.2f}")
+        with colE3:
+            st.metric("Aço estacas", f"{res['peso_total_aco_estacas_kg']:.1f} kg")
+            st.metric("Aço blocos", f"{res['Peso_total_aco_blocos_kg']:.1f} kg")
+    else:
+        st.info("Fundação direta – estacas não necessárias com os parâmetros informados.")
+
+    st.markdown("---")
+    st.markdown("#### Bacia de contenção (óleo dielétrico)")
+
+    if res["bacia_atende"]:
+        st.success(
+            f"Bacia ATENDE à NBR 13231: V_útil={res['Volume_util_bacia_m3']:.2f} m³ "
+            f"≥ V_requerido={res['target_volume_m3']:.2f} m³"
+        )
+    else:
+        st.error(
+            f"Bacia NÃO atende: V_útil={res['Volume_util_bacia_m3']:.2f} m³ "
+            f"< V_requerido={res['target_volume_m3']:.2f} m³"
+        )
+
+    st.markdown("---")
+    st.markdown("### Visualizações gráficas")
+
+    colg1, colg2 = st.columns(2)
+    with colg1:
+        st.caption("Distribuição de tensões no solo – Caso 2")
+        fig_tens_radier = plot_tensoes_radier_base_trafo(res)
+        st.pyplot(fig_tens_radier, use_container_width=True)
+
+    with colg2:
+        st.caption("Arranjo das estacas em planta")
+        fig_arranjo = plot_arranjo_estacas_base_trafo(res)
+        st.pyplot(fig_arranjo, use_container_width=True)
+
+    st.markdown("---")
+    colg3, colg4 = st.columns(2)
+    with colg3:
+        st.caption("Modelo 3D da fundação (radier + 2 pedestais + estacas)")
+        fig_3d = plot_3d_fundacao_base_trafo(res)
+        st.pyplot(fig_3d, use_container_width=True)
+
+    with colg4:
+        st.caption("Recalque comparativo das estacas (didático)")
+        fig_recalque = plot_recalque_estacas_base_trafo(res)
+        st.pyplot(fig_recalque, use_container_width=True)
 
     st.markdown("---")
     st.markdown(
@@ -2380,10 +2725,10 @@ def aba_base_transformador():
         f"por **BK Engenharia e Tecnologia**."
     )
 
-    html_report = generate_html_report_base_trafo(meta, params, res)
+    html_report_trafo = generate_html_report_base_trafo(meta, params, res)
     st.download_button(
         label="Baixar relatório em HTML (Base / Bacia Trafo)",
-        data=html_report.encode("utf-8"),
+        data=html_report_trafo.encode("utf-8"),
         file_name="relatorio_base_bacia_trafo.html",
         mime="text/html",
     )
@@ -2392,32 +2737,31 @@ def aba_base_transformador():
 def main():
     st.set_page_config(
         page_title="BK Engenharia - Cálculo de Fundações",
-        page_icon="🧱",
-        layout="wide"
+        page_icon="🏗️",
+        layout="wide",
     )
 
-    st.title("Memória de Cálculo de Fundações")
-    st.markdown(
-        "> \"Desafiamos o impossível, inovamos a cada passo e entregamos soluções com compromisso e melhoria contínua, "
-        "transformando seus desafios em resultados extraordinários.\""
+    st.title("Aplicativo de Cálculo de Fundações - BK Engenharia e Tecnologia")
+
+    st.sidebar.title("Navegação")
+    opcao = st.sidebar.radio(
+        "Selecione o tipo de fundação:",
+        (
+            "Tubulão Curto",
+            "Sapata / Radier",
+            "Sapata Corrida 2 Pedestais",
+            "Base / Bacia de Transformador",
+        ),
     )
-    st.markdown("---")
 
-    tab1, tab2, tab3, tab4 = st.tabs([
-        "Tubulão Curto",
-        "Sapata / Radier",
-        "Sapata Corrida / Especial",
-        "Base / Bacia Transformador"
-    ])
-
-    with tab1:
+    if opcao == "Tubulão Curto":
         aba_tubulao_curto()
-    with tab2:
+    elif opcao == "Sapata / Radier":
         aba_sapata_radier()
-    with tab3:
-        aba_sapata_corrida()
-    with tab4:
-        aba_base_transformador()
+    elif opcao == "Sapata Corrida 2 Pedestais":
+        aba_sapata_corrida_dupla()
+    elif opcao == "Base / Bacia de Transformador":
+        aba_base_bacia_trafo()
 
 
 if __name__ == "__main__":
